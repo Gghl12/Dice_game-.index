@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Dice Game: Win Tokens</title>
+    <script src="https://cdn.jsdelivr.net/npm/ethers@5.5.3/dist/ethers.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@metamask/detect-provider@1.2.0/dist/detect-provider.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/alpinejs@3.8.1/dist/cdn.min.js" defer></script>
+    
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #eef2f5; display: flex; justify-content: center; padding-top: 50px; }
+        .card { background: white; padding: 2.5rem; border-radius: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); width: 400px; }
+        h2 { text-align: center; color: #2c3e50; margin-bottom: 20px; }
+        
+        input, button { width: 100%; padding: 12px; margin-top: 10px; border-radius: 8px; border: 1px solid #ddd; box-sizing: border-box; font-size: 16px; }
+        input:focus { outline: none; border-color: #007bff; }
+        button { background: #007bff; color: white; border: none; cursor: pointer; transition: 0.3s; font-weight: bold; }
+        button:hover { background: #0056b3; transform: translateY(-2px); }
+        button:disabled { background: #b0c4de; transform: none; cursor: not-allowed; }
+
+        .result-box { margin-top: 20px; padding: 20px; border-radius: 12px; text-align: center; display: none; }
+        /* แสดงกล่องเมื่อมี class 'show' */
+        .result-box.show { display: block; animation: fadeIn 0.5s; }
+        
+        .dice-number { font-size: 80px; font-weight: bold; margin: 10px 0; font-family: 'Courier New', monospace; }
+        .win-text { color: #28a745; font-size: 20px; font-weight: bold; }
+        .lose-text { color: #dc3545; font-size: 20px; font-weight: bold; }
+        
+        .win-bg { background: #e8f5e9; border: 2px solid #28a745; }
+        .lose-bg { background: #fbe9eb; border: 2px solid #dc3545; }
+
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body>
+
+<div x-data="gameApp()" class="card">
+    <h2>🎲 Dice for Tokens</h2>
+
+    <button x-show="!isConnected" @click="connect">Connect Wallet</button>
+
+    <div x-show="isConnected">
+        <div style="background: #f8f9fa; padding: 10px; border-radius: 8px; margin-bottom: 15px; font-size: 0.9em;">
+            <p style="margin: 5px 0;"><strong>Account:</strong> <span x-text="shortAddress(account)"></span></p>
+            <p style="margin: 5px 0;"><strong>Balance:</strong> <span x-text="formatEth(balance)"></span> ETH</p>
+            <p style="margin: 5px 0;"><strong>Rewards:</strong> <span x-text="formatToken(tokenBalance)"></span> LUCK</p>
+        </div>
+
+        <p style="text-align:center; color: #666; font-size: 0.9em;">
+            กติกา: ทายเลข 1-6 | ค่าเล่น: 0.001 ETH <br>
+            รางวัล: 100 LUCK Token
+        </p>
+
+        <label style="font-weight: bold;">เลือกเลขที่ชอบ (1-6):</label>
+        <input type="number" x-model="guessNumber" min="1" max="6" placeholder="เช่น 3">
+
+        <button @click="playGame" :disabled="isLoading">
+            <span x-text="isLoading ? '⏳ กำลังหมุนลูกเต๋า... (รอ Blockchain)' : '🎲 จ่าย Gas & เสี่ยงโชค!'"></span>
+        </button>
+        
+        <div x-show="isLoading && !hasPlayed" style="text-align:center; margin-top:20px; color:#666;">
+            กำลังส่งคำสั่งไปที่ Blockchain... <br>กรุณารอสักครู่
+        </div>
+
+        <div :class="{'result-box': true, 'show': hasPlayed, 'win-bg': isWin, 'lose-bg': !isWin}">
+            <div style="font-size: 1.2em;">ลูกเต๋าออกเลข</div>
+            
+            <div class="dice-number" x-text="resultNumber"></div>
+            
+            <div x-show="isWin" class="win-text">🎉 ยินดีด้วย! คุณชนะ</div>
+            <div x-show="!isWin" class="lose-text">😭 เสียใจด้วย (คุณทาย <span x-text="guessNumber"></span>)</div>
+        </div>
+
+    </div>
+</div>
+
+<script>
+    const tokenABI = [
+        "function balanceOf(address owner) view returns (uint256)",
+        "function decimals() view returns (uint8)"
+    ];
+
+    const gameABI = [
+        "function play(uint8 _guess) payable",
+        "event GameResult(address player, uint8 guess, uint8 result, bool won)"
+    ];
+
+    function gameApp() {
+        return {
+            isConnected: false,
+            account: '',
+            balance: '0',
+            tokenBalance: '0',
+            
+            // *** อย่าลืมเปลี่ยน Address ให้ถูกต้อง ***
+            gameContractAddress: '0xd8b934580fcE35a11B58C6D73aDeE468a2833fa8', 
+            tokenAddress: '0xd9145CCE52D386f254917e481eB44e9943F39138', 
+
+            guessNumber: '',
+            isLoading: false,
+            
+            hasPlayed: false,
+            resultNumber: '-', 
+            isWin: false,
+
+            async init() {
+                const provider = await detectEthereumProvider();
+                if (provider) {
+                    window.provider = new ethers.providers.Web3Provider(provider);
+                    const accounts = await window.provider.listAccounts();
+                    if (accounts.length > 0) this.handleAccountsChanged(accounts);
+                }
+            },
+
+            async connect() {
+                const accounts = await window.provider.send("eth_requestAccounts", []);
+                this.handleAccountsChanged(accounts);
+            },
+
+            async handleAccountsChanged(accounts) {
+                if (accounts.length === 0) {
+                    this.isConnected = false;
+                } else {
+                    this.account = accounts[0];
+                    this.isConnected = true;
+                    this.updateBalances();
+                }
+            },
+
+            async updateBalances() {
+                if(!this.account) return;
+                const bal = await window.provider.getBalance(this.account);
+                this.balance = ethers.utils.formatEther(bal);
+                try {
+                    const tokenContract = new ethers.Contract(this.tokenAddress, tokenABI, window.provider);
+                    const tBal = await tokenContract.balanceOf(this.account); 
+                    this.tokenBalance = ethers.utils.formatUnits(tBal, 18); 
+                } catch (e) { console.error(e); }
+            },
+
+            // --- ส่วนสำคัญที่แก้ไข ---
+            async playGame() {
+                if (!this.guessNumber || this.guessNumber < 1 || this.guessNumber > 6) {
+                    alert("กรุณาเลือกเลข 1-6");
+                    return;
+                }
+
+                this.isLoading = true;
+                this.hasPlayed = false; // 1. ซ่อนผลลัพธ์เก่าก่อนเสมอ
+                
+                try {
+                    const signer = window.provider.getSigner();
+                    const gameContract = new ethers.Contract(this.gameContractAddress, gameABI, signer);
+
+                    // ส่งคำสั่ง
+                    const tx = await gameContract.play(this.guessNumber, {
+                        value: ethers.utils.parseEther("0.001") 
+                    });
+                    
+                    // รอผล (ช่วงนี้จะยังไม่โชว์กล่อง)
+                    const receipt = await tx.wait();
+                    
+                    // 2. เมื่อได้ผลแล้ว ค่อยดึงข้อมูลมาโชว์
+                    const event = receipt.events.find(e => e.event === 'GameResult');
+                    
+                    if (event) {
+                        const result = event.args.result; // เลขที่ออก
+                        const won = event.args.won;       // ผลแพ้ชนะ
+                        
+                        // แสดงผล
+                        this.resultNumber = result.toString(); // แปลงเป็นเลขเลขอารบิก string
+                        this.isWin = won;
+                        this.hasPlayed = true; // 3. เปิดกล่องแสดงผลลัพธ์ตอนนี้!
+                        
+                        this.updateBalances();
+                    }
+
+                } catch (error) {
+                    console.error(error);
+                    alert("Error: " + (error.data?.message || error.message));
+                    this.hasPlayed = false;
+                } finally {
+                    this.isLoading = false;
+                }
+            },
+
+            shortAddress(addr) { return addr ? addr.substr(0, 6) + '...' + addr.substr(-4) : ''; },
+            formatEth(val) { return parseFloat(val).toFixed(4); },
+            formatToken(val) { return parseFloat(val).toFixed(2); }
+        }
+    }
+</script>
+</body>
+</html>
